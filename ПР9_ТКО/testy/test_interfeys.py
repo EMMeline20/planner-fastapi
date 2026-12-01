@@ -169,6 +169,126 @@ def test_ui_creates_record_and_db_matches(live_server):
     mongo.close()
 
 
+def test_ui_skips_point_and_db_matches(live_server):
+    """Сценарий 2: «Пропустить точку» — причина, API, MongoDB."""
+    mongo = MongoClient(f"mongodb://127.0.0.1:{TEST_MONGO_PORT}")
+
+    with sync_playwright() as playwright:
+        browser = _launch_browser(playwright)
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            page.goto(live_server + "/", wait_until="networkidle")
+
+            assert page.locator("#btnSkip").is_visible()
+            page.click("#btnSkip")
+            page.wait_for_selector("#skipModal:not(.hidden)", timeout=10000)
+            page.select_option("#skipReason", label="Контейнер отсутствует")
+            page.click("#skipConfirm")
+            page.wait_for_selector("#resultPanel:not(.hidden)", timeout=20000)
+
+            data = _result_rows(page)
+            skip_id = data["ID записи"]
+            assert skip_id.startswith("S-")
+            assert data["Задание"] == "T-245"
+            assert data["Точка"] == "1 из 10"
+            assert data["Адрес"] == "ул. Менделеева, 15"
+            assert data["Причина"] == "Контейнер отсутствует"
+            assert data["Статус"] == "Пропущено (skipped)"
+
+            response = httpx.get(
+                f"{live_server}/api/skips/{skip_id}", trust_env=False, timeout=10
+            )
+            assert response.status_code == 200
+            record = response.json()
+            assert record["reason"] == data["Причина"]
+            assert record["address"] == data["Адрес"]
+
+            document = mongo[E2E_DB]["skips"].find_one({"skip_id": skip_id})
+            assert document is not None
+            assert document["reason"] == record["reason"]
+            assert document["address"] == record["address"]
+
+            page.screenshot(
+                path=str(ROOT / ".data" / "ui_skip_result.png"), full_page=True
+            )
+        finally:
+            browser.close()
+
+    mongo.close()
+
+
+def test_ui_offline_queue_syncs(live_server):
+    """Сценарий 3: офлайн-очередь, reload и синхронизация при появлении связи."""
+    mongo = MongoClient(f"mongodb://127.0.0.1:{TEST_MONGO_PORT}")
+    mongo[E2E_DB]["pickups"].delete_many({})
+    mongo[E2E_DB]["skips"].delete_many({})
+
+    before = httpx.get(f"{live_server}/api/pickups", trust_env=False, timeout=10).json()
+    before_ids = {item["pickup_id"] for item in before}
+
+    with sync_playwright() as playwright:
+        browser = _launch_browser(playwright)
+        try:
+            page = browser.new_page(viewport={"width": 1440, "height": 1000})
+            page.goto(live_server + "/", wait_until="networkidle")
+            assert page.locator("#netToggle").inner_text() == "Онлайн"
+
+            page.click("#netToggle")
+            assert page.locator("#netToggle").inner_text() == "Офлайн"
+
+            page.click("#btnPickup")
+            page.wait_for_function(
+                "() => JSON.parse(localStorage.getItem('tko_pending_pickup') || '[]').length === 1",
+                timeout=10000,
+            )
+            page.click("#btnPickup")
+            page.wait_for_function(
+                "() => JSON.parse(localStorage.getItem('tko_pending_pickup') || '[]').length === 2",
+                timeout=10000,
+            )
+
+            queue = page.evaluate(
+                "() => JSON.parse(localStorage.getItem('tko_pending_pickup') || '[]')"
+            )
+            assert [item["index"] for item in queue] == [0, 1]
+
+            page.reload(wait_until="networkidle")
+            assert "Ожидает (2)" in page.locator("#syncState").inner_text()
+            assert page.locator("#netToggle").inner_text() == "Офлайн"
+
+            page.click("#netToggle")
+            page.wait_for_selector("#resultPanel:not(.hidden)", timeout=20000)
+            page.wait_for_function(
+                "() => !JSON.parse(localStorage.getItem('tko_pending_pickup') || '[]').length",
+                timeout=20000,
+            )
+
+            after = httpx.get(
+                f"{live_server}/api/pickups", trust_env=False, timeout=10
+            ).json()
+            new_records = [
+                item for item in after if item["pickup_id"] not in before_ids
+            ]
+            assert len(new_records) == 2
+            assert {item["stop_seq"] for item in new_records} == {1, 2}
+            assert all(item["status"] == "confirmed" for item in new_records)
+
+            for item in new_records:
+                document = mongo[E2E_DB]["pickups"].find_one(
+                    {"pickup_id": item["pickup_id"]}
+                )
+                assert document is not None
+                assert document["address"] == item["address"]
+
+            page.screenshot(
+                path=str(ROOT / ".data" / "ui_offline_synced.png"), full_page=True
+            )
+        finally:
+            browser.close()
+
+    mongo.close()
+
+
 def test_ui_shows_error_on_422(live_server):
     """Негативный UI-тест: сервер отвечает 422, интерфейс показывает ошибку."""
     with sync_playwright() as playwright:

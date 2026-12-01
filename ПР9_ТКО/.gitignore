@@ -1,9 +1,11 @@
 .venv/
 .data/
 .env
+.env.docker
 __pycache__/
 *.pyc
 logs/events.jsonl
 .pytest_cache/
 pytest-of-*/
+.dsh-office-*/
 

@@ -8,6 +8,7 @@ from fastapi import FastAPI
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
+from prilozhenie.api.propuski import router as skips_router
 from prilozhenie.api.vyvozy import router as pickups_router
 from prilozhenie.db.podkluchenie import init_db
 from prilozhenie.nastroiki import settings
@@ -27,14 +28,15 @@ async def lifespan(app: FastAPI):
 app = FastAPI(
     title="ТКО-Логистика — ПР9",
     description=(
-        "Один сценарий К5.2: подтверждение вывоза контейнера. "
-        "Цепочка: интерфейс → POST /api/pickups → MongoDB → GET /api/pickups/{pickup_id}."
+        "Три сценария ТКО: подтверждение вывоза, пропуск точки и офлайн-очередь. "
+        "Цепочка: интерфейс → POST /api/pickups или /api/skips → MongoDB → GET."
     ),
     version="1.0.0",
     lifespan=lifespan,
 )
 
 app.include_router(pickups_router)
+app.include_router(skips_router)
 
 
 @app.get("/", include_in_schema=False)

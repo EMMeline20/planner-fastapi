@@ -1,0 +1,30 @@
+name: pr9-tko
+
+services:
+  api:
+    build: .
+    image: tko-api:latest
+    container_name: tko-api
+    ports:
+      - "8080:8000"
+    env_file:
+      - .env.docker
+    depends_on:
+      mongo:
+        condition: service_healthy
+    restart: unless-stopped
+
+  mongo:
+    image: mongo:8.0
+    container_name: tko-mongo
+    volumes:
+      - tko_mongo_data:/data/db
+    healthcheck:
+      test: ["CMD-SHELL", "mongosh --quiet --eval 'db.adminCommand({ ping: 1 }).ok' | grep 1"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+
+volumes:
+  tko_mongo_data:

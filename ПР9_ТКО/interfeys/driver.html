@@ -59,12 +59,12 @@
         </div>
         <div class="action-row">
           <button class="btn-pickup" id="btnPickup">✓ ВЫВЕЗЕНО</button>
-          <button class="btn-skip" id="btnSkip" style="display:none">ПРОПУСТИТЬ</button>
+          <button class="btn-skip" id="btnSkip">ПРОПУСТИТЬ</button>
         </div>
       </section>
 
       <section class="panel result-panel hidden" id="resultPanel">
-        <div class="panel-head"><h2>Запись создана</h2><span class="badge">MongoDB</span><button class="result-close" id="resultClose" aria-label="Закрыть">×</button></div>
+        <div class="panel-head"><h2 id="resultTitle">Запись создана</h2><span class="badge">MongoDB</span><button class="result-close" id="resultClose" aria-label="Закрыть">×</button></div>
         <div class="result-list" id="resultBody"></div>
         <div class="result-actions">
           <a id="resultApiLink" href="#" target="_blank" rel="noopener">Открыть GET в API</a>

@@ -37,6 +37,22 @@
 
     deletePickup: function (pickupId) {
       return request('/api/pickups/' + encodeURIComponent(pickupId), { method: 'DELETE' });
+    },
+
+    createSkip: function (payload) {
+      return request('/api/skips', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      });
+    },
+
+    getSkip: function (skipId) {
+      return request('/api/skips/' + encodeURIComponent(skipId));
+    },
+
+    deleteSkip: function (skipId) {
+      return request('/api/skips/' + encodeURIComponent(skipId), { method: 'DELETE' });
     }
   };
 })();

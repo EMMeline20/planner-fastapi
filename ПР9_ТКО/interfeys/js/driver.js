@@ -28,7 +28,7 @@
     skipped: new Set(),
     doneTimes: {},
     skipReasons: {},
-    pending: null,
+    queue: [],
     online: true,
     busy: false,
     lastConfirmed: null,
@@ -84,6 +84,20 @@
     };
   }
 
+  function buildSkipPayload(point, reason) {
+    return {
+      task_id: 'T-245',
+      stop_seq: state.current + 1,
+      stops_total: POINTS.length,
+      container_id: point.id,
+      address: point.address,
+      reason: reason,
+      driver: 'Петров А.С.',
+      vehicle: 'Мусоровоз №1',
+      idempotency_key: 'T-245:skip:' + (state.current + 1)
+    };
+  }
+
   function showResult(record) {
     const body = $('resultBody');
     if (!body) return;
@@ -108,8 +122,42 @@
       return '<div class="result-row"><span>' + text(row[0]) + '</span><b>' + text(row[1]) + '</b></div>';
     }).join('');
 
+    const title = $('resultTitle');
+    if (title) title.textContent = 'Запись создана';
+
     const link = $('resultApiLink');
     if (link) link.href = '/api/pickups/' + encodeURIComponent(record.pickup_id);
+
+    $('resultPanel').classList.remove('hidden');
+  }
+
+  function showSkipResult(record) {
+    const body = $('resultBody');
+    if (!body) return;
+
+    const rows = [
+      ['ID записи', record.skip_id],
+      ['Задание', record.task_id],
+      ['Точка', record.stop_seq + ' из ' + record.stops_total],
+      ['Контейнер', record.container_id],
+      ['Адрес', record.address],
+      ['Причина', record.reason],
+      ['Водитель', record.driver],
+      ['Мусоровоз', record.vehicle],
+      ['Время (UTC, ISO)', record.created_at],
+      ['Статус', 'Пропущено (skipped)'],
+      ['Ключ идемпотентности', record.idempotency_key]
+    ];
+
+    body.innerHTML = rows.map(function (row) {
+      return '<div class="result-row"><span>' + text(row[0]) + '</span><b>' + text(row[1]) + '</b></div>';
+    }).join('');
+
+    const title = $('resultTitle');
+    if (title) title.textContent = 'Точка пропущена';
+
+    const link = $('resultApiLink');
+    if (link) link.href = '/api/skips/' + encodeURIComponent(record.skip_id);
 
     $('resultPanel').classList.remove('hidden');
   }
@@ -157,27 +205,37 @@
     pulse.setAttribute('cy', point.y);
   }
 
-  function savePending() {
+  function saveQueue() {
     try {
-      if (state.pending) {
-        localStorage.setItem(PENDING_KEY, JSON.stringify(state.pending));
-      }
+      localStorage.setItem(PENDING_KEY, JSON.stringify(state.queue));
     } catch (e) { /* ignore */ }
   }
 
-  function clearPending() {
+  function clearQueue() {
     try { localStorage.removeItem(PENDING_KEY); } catch (e) { /* ignore */ }
   }
 
-  function loadPending() {
+  function loadQueue() {
     try {
-      const p = JSON.parse(localStorage.getItem(PENDING_KEY) || 'null');
-      if (p && Number.isInteger(p.index) && p.index >= 0 && p.index < POINTS.length && !state.done.has(p.index)) {
-        state.pending = p;
-        state.current = p.index;
+      let stored = JSON.parse(localStorage.getItem(PENDING_KEY) || '[]');
+      if (!Array.isArray(stored)) stored = [stored];
+      state.queue = stored.filter(function (item) {
+        return item && Number.isInteger(item.index) && item.index >= 0 &&
+          item.index < POINTS.length && item.payload && !state.done.has(item.index);
+      });
+      if (state.queue.length) {
         state.online = false;
+        const lastQueued = Math.max.apply(
+          null,
+          state.queue.map(function (item) { return item.index; })
+        );
+        state.current = Math.min(POINTS.length, lastQueued + 1);
       }
     } catch (e) { /* ignore */ }
+  }
+
+  function queuedItem(index) {
+    return state.queue.find(function (item) { return item.index === index; }) || null;
   }
 
   function renderNetwork() {
@@ -185,16 +243,21 @@
     if (!btn) return;
     btn.textContent = state.online ? 'Онлайн' : 'Офлайн';
     btn.classList.toggle('offline', !state.online);
-    $('syncState').textContent = state.pending ? 'Ожидает' : (state.online ? state.lastSync : '—');
+    $('syncState').textContent = state.queue.length
+      ? 'Ожидает (' + state.queue.length + ')'
+      : (state.online ? state.lastSync : '—');
   }
 
   function renderProgress() {
     const completed = state.done.size;
     const skipped = state.skipped.size;
+    const queued = state.queue.length;
     $('progressLabel').textContent = 'Выполнено ' + completed + ' из ' + POINTS.length +
-      (skipped ? ' · пропущено ' + skipped : '');
+      (skipped ? ' · пропущено ' + skipped : '') +
+      (queued ? ' · в очереди ' + queued : '');
     $('progressFill').style.width = (completed / POINTS.length * 100) + '%';
-    $('remaining').textContent = 'Осталось ' + (POINTS.length - completed - skipped);
+    $('remaining').textContent = 'Осталось ' +
+      Math.max(0, POINTS.length - completed - skipped - queued);
   }
 
   function renderList() {
@@ -214,7 +277,7 @@
         cls = 'skipped';
         meta = 'Пропущено · ' + (state.skipReasons[index] || 'причина');
         mark = '!';
-      } else if (state.pending && state.pending.index === index) {
+      } else if (queuedItem(index)) {
         cls = 'queued';
         meta = 'Ожидает отправки · ' + point.fill + ' %';
         mark = '…';
@@ -280,29 +343,12 @@
       return;
     }
 
-    if (state.pending) {
-      const point = state.pending.point;
-      $('currentBadge').textContent = (state.pending.index + 1) + ' из ' + POINTS.length;
-      $('currentAddr').textContent = point.address;
-      $('currentSub').textContent = point.district + ' район · ' + point.type + ', ' + point.volume;
-      $('currentFill').textContent = point.fill + ' %';
-      $('currentFill').style.color = colorOf(point.fill);
-      $('currentBar').style.width = point.fill + '%';
-      $('currentBar').style.background = colorOf(point.fill);
-      $('arrival').textContent = point.arrival;
-      $('pointType').textContent = 'Офлайн';
-      btnP.disabled = true;
-      btnP.textContent = 'ОЖИДАЕТ ОТПРАВКИ';
-      btnS.disabled = true;
-      $('mapBadge').textContent = 'точка ' + (state.pending.index + 1) + ' · офлайн';
-      setPulse(point);
-      return;
-    }
-
     if (state.current >= POINTS.length) {
       $('currentBadge').textContent = POINTS.length + ' из ' + POINTS.length;
       $('currentAddr').textContent = 'Маршрут обработан';
-      $('currentSub').textContent = 'Выполнено: ' + state.done.size + ' · пропущено: ' + state.skipped.size;
+      $('currentSub').textContent = 'Выполнено: ' + state.done.size +
+        ' · пропущено: ' + state.skipped.size +
+        (state.queue.length ? ' · в очереди: ' + state.queue.length : '');
       $('currentFill').textContent = '—';
       $('currentFill').style.color = '#6b7a71';
       $('currentBar').style.width = '0%';
@@ -345,7 +391,9 @@
       ? 'Вывезен контейнер'
       : kind === 'skip'
         ? 'Точка пропущена'
-        : 'Данные синхронизированы';
+        : kind === 'queue'
+          ? 'Точка в очереди'
+          : 'Данные синхронизированы';
     const row = document.createElement('div');
     row.className = 'jrow';
     row.innerHTML =
@@ -362,7 +410,7 @@
   }
 
   async function confirmPickup() {
-    if (state.busy || state.pending || state.lastConfirmed || state.lastSkipped || state.current >= POINTS.length) return;
+    if (state.busy || state.lastConfirmed || state.lastSkipped || state.current >= POINTS.length) return;
 
     const point = POINTS[state.current];
 
@@ -374,17 +422,50 @@
     });
 
     if (!state.online) {
-      state.pending = { index: state.current, point: point, timestamp: new Date().toISOString() };
-      savePending();
+      if (queuedItem(state.current)) return;
+
+      state.busy = true;
+      $('btnPickup').disabled = true;
+      $('btnSkip').disabled = true;
+
+      const item = {
+        index: state.current,
+        point: point,
+        timestamp: new Date().toISOString(),
+        payload: buildPayload(point, state.current)
+      };
+      state.queue.push(item);
+      saveQueue();
+
+      const next = nextAfter(state.current);
+      state.current += 1;
+      state.busy = false;
+
       log('pickup_queued', {
         objectType: 'stop', objectId: point.id, outcome: 'neutral',
         step: 'S3', screen: 'D1',
-        changes: { reason: 'offline', point_number: state.current + 1, address: point.address }
+        changes: {
+          reason: 'offline',
+          point_number: item.index + 1,
+          address: point.address,
+          queue_size: state.queue.length
+        }
       });
-      setStatus('warn', 'Нет связи. Данные сохранены локально и ожидают отправки.');
-      toast('Ожидает отправки', 'Нет связи. Точка сохранена локально.', 'warn', 5200);
+      addJournal('queue', point, 'ожидает отправки');
       render();
+      setStatus('warn', 'Нет связи. Точка ' + (item.index + 1) + ' в очереди (' + state.queue.length + ').');
+      toast('Ожидает отправки', 'Точка сохранена локально. В очереди: ' + state.queue.length + '.', 'warn', 5200);
+
+      if (!next) {
+        setStatus('warn', 'Все точки обработаны. В очереди: ' + state.queue.length + '. Включите связь.');
+      }
+      $('statusMeta').textContent = 'Обновлено ' + nowTime();
       return;
+    }
+
+    if (state.queue.length) {
+      await syncQueue();
+      if (state.queue.length) return;
     }
 
     state.busy = true;
@@ -466,7 +547,11 @@
   }
 
   function openSkip() {
-    if (state.busy || state.pending || state.lastConfirmed || state.lastSkipped || state.current >= POINTS.length) return;
+    if (!state.online) {
+      toast('Нет связи', 'Пропуск точки доступен только онлайн.', 'warn', 4200);
+      return;
+    }
+    if (state.busy || state.queue.length || state.lastConfirmed || state.lastSkipped || state.current >= POINTS.length) return;
     $('skipModal').classList.remove('hidden');
     log('skip_dialog_open', {
       objectType: 'stop', objectId: POINTS[state.current].id, outcome: 'neutral',
@@ -480,7 +565,7 @@
   }
 
   async function confirmSkip() {
-    if (state.busy || state.pending || state.lastConfirmed || state.lastSkipped || state.current >= POINTS.length) {
+    if (!state.online || state.busy || state.queue.length || state.lastConfirmed || state.lastSkipped || state.current >= POINTS.length) {
       closeSkip();
       return;
     }
@@ -491,6 +576,8 @@
 
     const point = POINTS[state.current];
     state.busy = true;
+    $('btnPickup').disabled = true;
+    $('btnSkip').disabled = true;
 
     log('skip_click', {
       objectType: 'stop', objectId: point.id, outcome: 'neutral',
@@ -498,20 +585,41 @@
       changes: { point_number: state.current + 1, address: point.address, reason: reason }
     });
 
+    setStatus('busy', 'Фиксация пропуска: ' + point.address);
+
+    let record;
+    try {
+      record = await window.Api.createSkip(buildSkipPayload(point, reason));
+    } catch (error) {
+      state.busy = false;
+      $('btnPickup').disabled = false;
+      $('btnSkip').disabled = false;
+      setStatus('error', 'Не удалось сохранить пропуск: ' + error.message);
+      toast('Ошибка сохранения', error.message, 'error', 7000);
+      render();
+      return;
+    }
+
     state.skipped.add(state.current);
     state.skipReasons[state.current] = reason;
-    state.lastSkipped = { index: state.current, point: point, reason: reason };
+    state.lastSkipped = {
+      index: state.current,
+      point: point,
+      reason: reason,
+      record: record
+    };
     state.busy = false;
 
-    addJournal('skip', point, reason);
+    showSkipResult(record);
+    addJournal('skip', point, reason + ' · ' + record.skip_id);
     render();
-    setStatus('warn', 'Точка пропущена: ' + reason + '. Диспетчер увидит статус.');
-    toast('Точка пропущена', reason + ' · статус передан диспетчеру.', 'warn', 5200);
+    setStatus('warn', 'Точка пропущена: ' + reason + '. ' + record.skip_id);
+    toast('Точка пропущена', record.skip_id + ' · ' + reason, 'warn', 5200);
 
     log('stop_skipped', {
       objectType: 'stop', objectId: point.id, outcome: 'neutral',
       step: 'S4', screen: 'D1',
-      changes: { reason: reason, skipped_count: state.skipped.size }
+      changes: { skip_id: record.skip_id, reason: reason, skipped_count: state.skipped.size }
     });
 
     await sleep(1200);
@@ -540,11 +648,8 @@
     $('statusMeta').textContent = 'Обновлено ' + nowTime();
   }
 
-  async function syncPending() {
-    if (!state.pending || !state.online || state.busy) return;
-
-    const item = state.pending;
-    const point = item.point;
+  async function syncQueue() {
+    if (!state.queue.length || !state.online || state.busy) return;
 
     state.busy = true;
     $('btnPickup').disabled = true;
@@ -554,60 +659,57 @@
     setStatus('busy', 'Отправка сохранённых данных…');
 
     try { await window.LogClient.flushFallback(); } catch (e) { /* continue */ }
-    await sleep(600);
 
-    state.done.add(item.index);
-    state.doneTimes[item.index] = nowTime();
-    state.lastConfirmed = {
-      index: item.index,
-      point: point,
-      fillBefore: point.fill,
-      fillAfter: 0,
-      time: nowTime()
-    };
-    state.pending = null;
-    state.lastSync = nowTime();
-    clearPending();
-    state.busy = false;
+    let synced = 0;
+    let lastRecord = null;
 
-    log('pickup_synced', {
-      objectType: 'stop', objectId: point.id, outcome: 'success',
-      step: 'S4', screen: 'D1',
-      changes: {
-        synced_after_offline: true,
-        fill_before: point.fill,
-        fill_after: 0,
-        done_count: state.done.size
+    while (state.queue.length) {
+      const item = state.queue[0];
+      let record;
+      try {
+        record = await window.Api.createPickup(item.payload);
+      } catch (error) {
+        state.busy = false;
+        $('btnPickup').disabled = false;
+        $('btnSkip').disabled = false;
+        $('btnPickup').textContent = '✓ ВЫВЕЗЕНО';
+        setStatus('error', 'Не удалось синхронизировать точку ' + (item.index + 1) + ': ' + error.message);
+        toast('Ошибка синхронизации', error.message, 'error', 7000);
+        render();
+        return;
       }
-    });
-    addJournal('sync', point, 'заполненность 0 %');
-    render();
-    setStatus('ok', 'Связь восстановлена. Данные отправлены, заполненность 0 %.');
-    toast('Синхронизировано', 'Сохранённые данные отправлены на сервер.', '', 4200);
 
-    await sleep(1400);
+      state.queue.shift();
+      saveQueue();
+      state.done.add(item.index);
+      state.doneTimes[item.index] = timeFromIso(record.confirmed_at);
+      lastRecord = record;
+      synced += 1;
 
-    state.lastConfirmed = null;
-    state.current = item.index + 1;
-    render();
-
-    const next = nextAfter(item.index);
-    if (next) {
-      log('next_point_view', {
-        objectType: 'stop', objectId: next.id, outcome: 'success',
-        step: 'S5', screen: 'D1',
-        changes: { point_number: state.current + 1, address: next.address }
+      log('pickup_synced', {
+        objectType: 'stop', objectId: item.point.id, outcome: 'success',
+        step: 'S4', screen: 'D1',
+        changes: {
+          synced_after_offline: true,
+          pickup_id: record.pickup_id,
+          fill_before: item.point.fill,
+          fill_after: 0,
+          queue_size: state.queue.length,
+          done_count: state.done.size
+        }
       });
-      setStatus('ok', 'Следующая точка: ' + next.address);
-    } else {
-      log('task_completed', {
-        objectType: 'task', objectId: 'T-245', outcome: 'success',
-        step: 'S6', screen: 'D1',
-        changes: { done: state.done.size, skipped: state.skipped.size }
-      });
-      setStatus('ok', 'Задание №245 завершено. Выполнено: ' + state.done.size + ', пропущено: ' + state.skipped.size + '.');
+      addJournal('sync', item.point, 'заполненность 0 % · ' + record.pickup_id);
     }
 
+    state.busy = false;
+    state.lastSync = nowTime();
+    state.lastConfirmed = null;
+    clearQueue();
+    render();
+
+    if (lastRecord) showResult(lastRecord);
+    setStatus('ok', 'Синхронизировано: ' + synced + '. Данные отправлены в MongoDB.');
+    toast('Синхронизировано', 'Отправлено точек: ' + synced + '.', '', 4200);
     $('statusMeta').textContent = 'Обновлено ' + nowTime();
   }
 
@@ -629,8 +731,8 @@
       return;
     }
 
-    if (state.pending) {
-      await syncPending();
+    if (state.queue.length) {
+      await syncQueue();
     } else {
       setStatus('ok', 'Соединение восстановлено.');
       toast('Онлайн', 'Связь восстановлена.', '', 3000);
@@ -674,23 +776,15 @@
       state.current = pv - 1;
     }
 
-    clearPending();
-    state.pending = null;
-    state.online = true;
     state.lastSync = nowTime();
-
-    if ($('btnSkip')) $('btnSkip').style.display = 'none';
-    if ($('netToggle')) {
-      $('netToggle').disabled = true;
-      $('netToggle').title = 'В первом сценарии связь всегда онлайн';
-    }
+    loadQueue();
 
     $('statusMeta').textContent = 'Обновлено ' + nowTime();
     bind();
     render();
 
-    if (state.pending) {
-      setStatus('warn', 'Есть неотправленная отметка. Включите связь для синхронизации.');
+    if (state.queue.length) {
+      setStatus('warn', 'Есть неотправленные отметки: ' + state.queue.length + '. Включите связь для синхронизации.');
     } else {
       setStatus('', 'Задание №245 · точка ' + (state.current + 1) + ' из ' + POINTS.length + ' · ожидает подтверждения');
     }

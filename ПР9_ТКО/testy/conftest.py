@@ -88,10 +88,12 @@ async def client(mongod_server):
 
     from prilozhenie.db.podkluchenie import close_db, init_db
     from prilozhenie.glavnyy import app
+    from prilozhenie.modeli.propusk import Skip
     from prilozhenie.modeli.vyvoz import Pickup
 
     await init_db()
     await Pickup.delete_all()
+    await Skip.delete_all()
 
     try:
         async with AsyncClient(

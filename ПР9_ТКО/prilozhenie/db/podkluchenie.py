@@ -1,6 +1,7 @@
 from beanie import init_beanie
 from motor.motor_asyncio import AsyncIOMotorClient
 
+from prilozhenie.modeli.propusk import Skip
 from prilozhenie.modeli.vyvoz import Pickup
 from prilozhenie.nastroiki import settings
 
@@ -18,7 +19,7 @@ async def init_db() -> None:
 
     await init_beanie(
         database=_client[settings.mongodb_db],
-        document_models=[Pickup],
+        document_models=[Pickup, Skip],
     )
 
 
