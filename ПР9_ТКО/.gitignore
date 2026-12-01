@@ -7,3 +7,5 @@ logs/events.jsonl
 .pytest_cache/
 pytest-of-*/
 
+docs/*.docx
+docs/*.pdf
