@@ -2,6 +2,8 @@
 .data/
 .env
 .env.docker
+docs/*.docx
+docs/*.pdf
 __pycache__/
 *.pyc
 logs/events.jsonl
